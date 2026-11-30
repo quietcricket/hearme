@@ -138,6 +138,8 @@ private final class ListeningShortcut {
   private var wantsListening = false
   private var routeUpdate: Task<Void, Never>?
   private var shortcut: ListeningShortcut?
+  /// The release already offered this run, so a daily check doesn't nag twice.
+  private var offeredVersion: String?
 
   init() {
     accessObserver = purchases.objectWillChange.sink { [weak self] _ in
@@ -176,7 +178,40 @@ private final class ListeningShortcut {
     }
     registerHotKey()
     prepareModel()
+    #if HEARME_DIRECT
+    checkForUpdate()
+    Timer.scheduledTimer(withTimeInterval: 24 * 60 * 60, repeats: true) { [weak self] _ in
+      Task { @MainActor in self?.checkForUpdate() }
+    }
+    #endif
   }
+
+  #if HEARME_DIRECT
+  /// Offers the GitHub release page when a newer release exists. The App Store updates its own edition.
+  func checkForUpdate() {
+    struct Release: Decodable { let tag_name: String; let html_url: URL }
+    let url = URL(string: "https://api.github.com/repos/quietcricket/hearme/releases/latest")!
+    Task {
+      guard let (data, _) = try? await URLSession.shared.data(from: url),
+        let release = try? JSONDecoder().decode(Release.self, from: data)
+      else { return }
+      let latest = release.tag_name.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+      let current =
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+      guard latest.compare(current, options: .numeric) == .orderedDescending,
+        latest != offeredVersion
+      else { return }
+      offeredVersion = latest
+      let alert = NSAlert()
+      alert.messageText = "HearME \(latest) is available"
+      alert.informativeText = "You have \(current). Download the new version from GitHub, then replace HearME in Applications."
+      alert.addButton(withTitle: "Download")
+      alert.addButton(withTitle: "Later")
+      NSApp.activate(ignoringOtherApps: true)
+      if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(release.html_url) }
+    }
+  }
+  #endif
 
   /// Peaks reset on each read, so only one timer samples at a time.
   private func sampleLevels() {
@@ -822,9 +857,53 @@ struct AccessSummary: View {
   }
 }
 
+/// Shown on first launch and when HearME is opened while already running, since the
+/// menu bar icon can be hidden behind the notch.
+struct WelcomeView: View {
+  @ObservedObject var model: AppModel
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 10) {
+        Image(systemName: model.running ? "ear.fill" : "ear").font(.system(size: 28))
+        Text("HearME is running").font(.title2.weight(.semibold))
+      }
+      Text("HearME lives in the menu bar. Click the ear icon to open its controls.")
+        .fixedSize(horizontal: false, vertical: true)
+      if let key = model.hotKey {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Press \(Text(key.label).font(.system(.body, design: .monospaced).weight(.semibold))) in any app to turn voice enhancement on or off.")
+            .fixedSize(horizontal: false, vertical: true)
+          if !model.shortcutAvailable {
+            Text("Another app is using this shortcut. Choose a different one from the ear icon’s ⋯ menu.")
+              .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+      HStack {
+        Button(model.running || model.loading ? "Turn Off" : "Turn On") { model.toggleListening() }
+          .disabled(model.stopping)
+        Spacer()
+        Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+      }
+    }
+    .padding(20).frame(width: 360)
+    .onAppear {
+      UserDefaults.standard.set(true, forKey: "welcomed")
+      NSApp.activate(ignoringOtherApps: true)
+    }
+  }
+}
+
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
   weak var model: AppModel?
+  var showWelcome: (() -> Void)?
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+    showWelcome?()
+    return false
+  }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     guard let model else { return .terminateNow }
     model.prepareToQuit { sender.reply(toApplicationShouldTerminate: true) }
@@ -839,11 +918,34 @@ struct AccessSummary: View {
     MenuBarExtra {
       ContentView(model: model)
     } label: {
-      Image(systemName: model.running ? "ear.fill" : "ear")
-        .font(.system(size: 16, weight: .medium))
-        .accessibilityLabel(model.running ? "HearME on" : "HearME off")
-        .onAppear { delegate.model = model }
+      MenuBarLabel(model: model, delegate: delegate)
     }
     .menuBarExtraStyle(.window)
+    Window("Welcome to HearME", id: "welcome") {
+      WelcomeView(model: model)
+    }
+    .windowResizability(.contentSize)
+    .defaultLaunchBehavior(.suppressed)
+  }
+}
+
+/// The status item label, which is always alive, so it holds the `openWindow` action.
+private struct MenuBarLabel: View {
+  @ObservedObject var model: AppModel
+  let delegate: AppDelegate
+  @Environment(\.openWindow) private var openWindow
+
+  var body: some View {
+    Image(systemName: model.running ? "ear.fill" : "ear")
+      .font(.system(size: 16, weight: .medium))
+      .accessibilityLabel(model.running ? "HearME on" : "HearME off")
+      .onAppear {
+        delegate.model = model
+        delegate.showWelcome = {
+          openWindow(id: "welcome")
+          NSApp.activate(ignoringOtherApps: true)
+        }
+        if !UserDefaults.standard.bool(forKey: "welcomed") { openWindow(id: "welcome") }
+      }
   }
 }
