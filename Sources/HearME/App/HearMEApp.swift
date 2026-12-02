@@ -110,6 +110,8 @@ private final class ListeningShortcut {
   @Published var outputDB: Double = -120
   /// Recent output peaks (0...1), oldest first, for the panel's LED meter.
   @Published private(set) var levelHistory = [Double](repeating: 0, count: 28)
+  /// Recent captured (pre-enhancement) peaks, drawn dim behind the output.
+  @Published private(set) var inputHistory = [Double](repeating: 0, count: 28)
   private var meterTimer: Timer?
   /// Sample levels at 12 Hz only while the panel is open; 1 Hz otherwise.
   var meterVisible = false {
@@ -220,6 +222,8 @@ private final class ListeningShortcut {
     outputDB = 20 * log10(max(Double(levels.1), 0.000001))
     levelHistory.removeFirst()
     levelHistory.append(max(0, min(1, (outputDB + 54) / 54)))
+    inputHistory.removeFirst()
+    inputHistory.append(max(0, min(1, (inputDB + 54) / 54)))
   }
 
   func setHotKey(_ key: HotKey?) {
@@ -549,10 +553,13 @@ struct ContentView: View {
     return "Off"
   }
 
-  /// Dot-matrix output meter: one column per recent peak, newest on the right.
+  /// Dot-matrix meter: one column per recent peak, newest on the right.
+  /// Bright dots are enhanced output; dim dots are incoming audio, so silence
+  /// on the call reads differently from audio lost in enhancement.
   private var display: some View {
     let live = model.running
     let history = model.levelHistory
+    let input = model.inputHistory
     return VStack(alignment: .leading, spacing: 10) {
       Canvas { context, size in
         let columns = history.count, rows = 9
@@ -560,19 +567,21 @@ struct ContentView: View {
         let dot = step - 3
         for (column, level) in history.enumerated() {
           let lit = live ? Int((level * Double(rows)).rounded()) : 0
+          let heard = live ? Int((input[column] * Double(rows)).rounded()) : 0
           for row in 0..<rows {
             let on = rows - row <= max(lit, live ? 1 : 0)
             let rect = CGRect(x: CGFloat(column) * step + 1.5,
                               y: CGFloat(row) * step + 1.5, width: dot, height: dot)
-            let color: Color = !on ? Color(white: 0.16)
-              : rows - row > 7 ? Palette.yellow : Palette.orange
+            let color: Color = on ? (rows - row > 7 ? Palette.yellow : Palette.orange)
+              : rows - row <= heard ? Palette.orange.opacity(0.3) : Color(white: 0.16)
             context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(color))
           }
         }
       }
       .aspectRatio(28 / 9, contentMode: .fit)
-      .accessibilityLabel("Output level")
-      .accessibilityValue(live ? String(format: "%.0f dBFS", model.outputDB) : "Off")
+      .accessibilityLabel("Audio level")
+      .accessibilityValue(live ? String(format: "Input %.0f dBFS, output %.0f dBFS",
+                                        model.inputDB, model.outputDB) : "Off")
 
       Text(status.uppercased())
         .font(.system(size: 11, weight: .medium, design: .monospaced))

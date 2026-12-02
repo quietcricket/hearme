@@ -62,11 +62,14 @@ final class SystemAudioTap {
             guard alive != 0 else {throw AudioFailure(message:"The capture device did not become ready. Try starting again.")}
             // The only input is the stereo process tap; the hardware subdevice
             // is output-only and provides a reliable clock on live audio.
-            var aggregateFormat=AudioStreamBasicDescription()
-            var aggregateAddress=address(kAudioDevicePropertyStreamFormat,scope:kAudioDevicePropertyScopeInput)
-            size=UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-            if AudioObjectGetPropertyData(aggregate,&aggregateAddress,0,nil,&size,&aggregateFormat)==noErr {
-                sampleRate=aggregateFormat.mSampleRate
+            // Frames arrive at the clock's nominal rate. The tap's stream format
+            // can still say 48 kHz when the clock runs slower, e.g. AirPods
+            // at 24 kHz during a call (issue #2).
+            var nominal=0.0
+            var nominalAddress=address(kAudioDevicePropertyNominalSampleRate)
+            size=UInt32(MemoryLayout<Double>.size)
+            if AudioObjectGetPropertyData(aggregate,&nominalAddress,0,nil,&size,&nominal)==noErr,nominal>0 {
+                sampleRate=nominal
             }
             hm_ring_sample_rate(ring,sampleRate)
             try checked(AudioDeviceCreateIOProcID(aggregate,hm_audio_io_proc,UnsafeMutableRawPointer(ring),&proc),"Register system audio capture")
