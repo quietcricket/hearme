@@ -330,3 +330,48 @@ final class ModelWorker {
   }
   func afterShutdown(_ completion: @escaping () -> Void) { queue.async(execute: completion) }
 }
+
+/// Post-model cleanup that needs no retraining. A 70 Hz high-pass removes the
+/// rumble and DC offset the model adds. A slow gain (~1.5 s) then matches
+/// output loudness to the input, so the model's level boost (~+7 dB measured)
+/// does not drive playback into the limiter. Runs at the 48 kHz model rate and
+/// lives for one session, like the worker that owns it.
+struct OutputShaper {
+  private let b0, b1, b2, a1, a2: Float
+  private var x1: Float = 0, x2: Float = 0, y1: Float = 0, y2: Float = 0
+  private var inEnergy = 0.0, outEnergy = 0.0
+  private(set) var gain: Float = 1
+
+  init(sampleRate: Double = 48000, cutoff: Double = 70) {
+    // Second-order Butterworth high-pass (RBJ cookbook).
+    let w = 2 * Double.pi * cutoff / sampleRate, c = cos(w)
+    let alpha = sin(w) / (2 * 0.5.squareRoot()), a0 = 1 + alpha
+    b0 = Float((1 + c) / 2 / a0); b1 = Float(-(1 + c) / a0); b2 = b0
+    a1 = Float(-2 * c / a0); a2 = Float((1 - alpha) / a0)
+  }
+
+  mutating func process(_ enhanced: [Float], input: [Float]) -> [Float] {
+    var out = enhanced
+    for i in out.indices {
+      let x = out[i]
+      let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+      x2 = x1; x1 = x; y2 = y1; y1 = y
+      out[i] = y
+    }
+    guard !out.isEmpty else { return out }
+    let ei = input.reduce(0.0) { $0 + Double($1 * $1) } / Double(input.count)
+    let eo = out.reduce(0.0) { $0 + Double($1 * $1) } / Double(out.count)
+    // Learn only while there is real speech on both sides (above -60 dBFS
+    // in, -80 dBFS out); hold the gain through silence and model warmup.
+    if ei > 1e-6 && eo > 1e-8 {
+      let k = outEnergy == 0 ? 1 : 1 - exp(-Double(out.count) / 48000 / 1.5)
+      inEnergy += k * (ei - inEnergy)
+      outEnergy += k * (eo - outEnergy)
+    }
+    let target = outEnergy > 0 ? Float(min(2, max(0.25, (inEnergy / outEnergy).squareRoot()))) : gain
+    let start = gain, n = Float(out.count)
+    for i in out.indices { out[i] *= start + (target - start) * Float(i + 1) / n }
+    gain = target
+    return out
+  }
+}

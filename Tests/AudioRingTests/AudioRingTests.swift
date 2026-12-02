@@ -19,6 +19,21 @@ final class AudioRingTests: XCTestCase {
         XCTAssertEqual(hm_ring_count(ring),0)
     }
 
+    func testSoftLimiterPassesNormalLevelsAndBendsPeaks() {
+        let ring=hm_ring_create(8)!
+        defer {hm_ring_destroy(ring)}
+        let input:[Float]=[0.5,-0.8,0.9,1.5]
+        _=input.withUnsafeBufferPointer {hm_ring_write(ring,$0.baseAddress,4)}
+        let out=AVAudioPCMBuffer(pcmFormat:AVAudioFormat(standardFormatWithSampleRate:48000,channels:1)!,frameCapacity:4)!
+        out.frameLength=4
+        hm_ring_render(ring,out.mutableAudioBufferList,4)
+        let v=out.floatChannelData![0]
+        XCTAssertEqual(v[0],0.5,accuracy:0.00001)
+        XCTAssertEqual(v[1],-0.8,accuracy:0.00001)
+        XCTAssert(v[2]>0.85 && v[2]<0.9)
+        XCTAssert(v[3]>v[2] && v[3]<0.98)
+    }
+
     func testStereoCaptureAndFinitePlayback() {
         let ring=hm_ring_create(16)!
         defer {hm_ring_destroy(ring)}

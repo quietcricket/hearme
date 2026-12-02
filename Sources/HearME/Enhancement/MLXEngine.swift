@@ -8,6 +8,7 @@
     private let useAutoreleasePool: Bool
     let frames: Int
     var sampleCount: Int { frames * 960 }
+    private var shaper = OutputShaper()
     private let weights: [String: MLXArray]
     private var cache = [String: MLXArray]()
     private let scan: MLXFast.MLXFastKernel
@@ -233,6 +234,7 @@
       return [pred.transposed(0, 2, 3, 1).reshaped(t, 1922)] + updated
     }
     func reset() {
+      shaper = OutputShaper()
       histories = [MLXArray.zeros([1, 321, 2, 2])]
       for (stage, layers, frequency) in [("encoder", 6, 321), ("decoder", 3, 961)] {
         for i in 0..<layers {
@@ -250,8 +252,9 @@
       ready = false
     }
     func process(_ samples: [Float]) throws -> [Float] {
-      if useAutoreleasePool { return try autoreleasepool { try processBlock(samples) } }
-      return try processBlock(samples)
+      let enhanced = useAutoreleasePool
+        ? try autoreleasepool { try processBlock(samples) } : try processBlock(samples)
+      return shaper.process(enhanced, input: samples)
     }
     private func processBlock(_ samples: [Float]) throws -> [Float] {
       guard samples.count == sampleCount else { throw Self.failure("Invalid MLX audio block size") }

@@ -99,6 +99,19 @@ private func spin(_ seconds: Double) {
     var stopped = false
     session.afterShutdown { stopped = true }
     while !stopped { spin(0.01) }
+    // Output shaper: removes DC and pulls a +7 dB model boost back to input level.
+    var shaper = OutputShaper()
+    let speech = (0..<4800).map { Float(sin(Double($0) * 0.05)) * 0.3 }
+    var shaped = [Float]()
+    for _ in 0..<40 { shaped = shaper.process(speech.map { $0 * 2.24 + 0.05 }, input: speech) }
+    let mean = shaped.reduce(0, +) / Float(shaped.count)
+    let rms = { (x: [Float]) in (x.reduce(0) { $0 + $1 * $1 } / Float(x.count)).squareRoot() }
+    precondition(abs(mean) < 0.002, "Shaper left DC offset \(mean)")
+    precondition(abs(20 * log10(rms(shaped) / rms(speech))) < 0.5, "Shaper did not match input level")
+    var silent = OutputShaper()
+    _ = silent.process(speech, input: [Float](repeating: 0, count: 4800))
+    precondition(silent.gain == 1, "Shaper learned gain from silence")
+
     print("Actual session: silent burst survives, 3s bypass/retry, clean state reset, persistent audible overload stops; passed")
   }
 }

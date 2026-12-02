@@ -125,7 +125,10 @@ void hm_ring_render_timed(HMRing *r,AudioBufferList *audio,uint32_t frames,uint6
     for(uint32_t f=0;f<frames;f++) {
         float v=f<count?r->samples[(q+f)%r->capacity]*gain:0;
         if(!isfinite(v))v=0;
-        v=fmaxf(-0.98f,fminf(0.98f,v));
+        // Soft knee above 0.8 instead of a hard clamp: loud peaks bend
+        // smoothly toward 0.98 rather than clipping.
+        float m=fabsf(v);
+        if(m>0.8f)v=copysignf(0.8f+0.18f*tanhf((m-0.8f)/0.18f),v);
         peak=fmaxf(peak,fabsf(v));
         for(uint32_t b=0;b<audio->mNumberBuffers;b++) {
             AudioBuffer *out=&audio->mBuffers[b];
